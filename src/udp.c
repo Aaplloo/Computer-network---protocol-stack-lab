@@ -16,7 +16,30 @@ map_t udp_table;
  * @param src_ip 源ip地址
  */
 void udp_in(buf_t *buf, uint8_t *src_ip) {
-    // TO-DO
+    // Step1: 包检查
+    if (buf->len < sizeof( udp_hdr_t )) // 数据报的长度是否小于 UDP 首部长度
+        return;
+    udp_hdr_t *udp_hdr = (udp_hdr_t *)buf->data;
+    if (swap16( udp_hdr->total_len16 ) > buf->len) // 接收到的包长度是否小于 UDP 首部长度字段给出的长度
+        return;
+    // Step2: 重新计算校验和
+    uint16_t sumTemp = udp_hdr->checksum16;
+    udp_hdr->checksum16 = 0;
+    udp_hdr->checksum16 = transport_checksum(NET_PROTOCOL_UDP, buf, src_ip, net_if_ip);
+    if (udp_hdr->checksum16 != sumTemp)
+        return;
+    // Step3: 查询处理函数
+    uint16_t dst_port = swap16(udp_hdr->dst_port16);
+    udp_handler_t *handler = map_get(&udp_table, &dst_port); // 在 udp_table 中查询是否有该目的端口号对应的处理函数
+    if (! handler) { // 未找到，增加 IPv4 数据报头部，发送一个端口不可达的 ICMP 差错报文
+        buf_add_header(buf, sizeof( ip_hdr_t ));
+        icmp_unreachable(buf, src_ip, ICMP_CODE_PORT_UNREACH);
+    }
+    else {
+        // 去掉 UDP 报头，调用该处理函数对数据进行相应的处理
+        buf_remove_header(buf, sizeof( udp_hdr_t ));
+        (*handler)(buf->data, buf->len, src_ip, swap16( udp_hdr->src_port16 ));
+    }
 }
 
 /**
@@ -28,7 +51,18 @@ void udp_in(buf_t *buf, uint8_t *src_ip) {
  * @param dst_port 目的端口号
  */
 void udp_out(buf_t *buf, uint16_t src_port, uint8_t *dst_ip, uint16_t dst_port) {
-    // TO-DO
+    // Step1: 添加 UDP 报头
+    buf_add_header(buf, sizeof( udp_hdr_t ));
+    // Step2: 填充 UDP 首部字段
+    udp_hdr_t *udp_hdr = (udp_hdr_t *)buf->data;
+    udp_hdr->src_port16 = swap16( src_port );
+    udp_hdr->dst_port16 = swap16( dst_port );
+    udp_hdr->total_len16 = swap16( buf->len );
+    // Step3: 计算并填充校验和
+    udp_hdr->checksum16 = 0;
+    udp_hdr->checksum16 = transport_checksum((uint8_t)NET_PROTOCOL_UDP, buf, net_if_ip, dst_ip);
+    // Step4: 发送 UDP 数据报
+    ip_out(buf, dst_ip, NET_PROTOCOL_UDP);
 }
 
 /**
